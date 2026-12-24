@@ -89,6 +89,21 @@ function useKeyboardOffset(enabled: boolean): number {
 // controls let the user override that and scroll horizontally instead.
 const PAGE_WIDTH_PX = 816;
 
+// If React writes a different value into a textarea, the browser throws the
+// caret to the end. So uppercase the field here, carrying the selection over,
+// and React finds it already up to date.
+function uppercaseInPlace(textarea: HTMLTextAreaElement): string {
+  const { value, selectionStart, selectionEnd, selectionDirection } = textarea;
+  const upper = value.toUpperCase();
+  if (upper === value) return value;
+  // Measure the uppercased prefix: some characters grow ("ß" becomes "SS").
+  const start = value.slice(0, selectionStart).toUpperCase().length;
+  const end = value.slice(0, selectionEnd).toUpperCase().length;
+  textarea.value = upper;
+  textarea.setSelectionRange(start, end, selectionDirection);
+  return upper;
+}
+
 function elementSignature(el: ScreenplayElement): string {
   return `${el.type}|${el.text}`;
 }
@@ -210,11 +225,13 @@ export function ScreenplayEditor({
     onChange({ type: "screenplay", elements: next });
   }
 
-  function updateElement(index: number, text: string) {
+  function updateElement(index: number, textarea: HTMLTextAreaElement) {
     const el = elements[index];
-    const detected = detectElementType(el.type, text);
+    const detected = detectElementType(el.type, textarea.value);
     const type = detected ?? el.type;
-    const value = UPPERCASE_TYPES.includes(type) ? text.toUpperCase() : text;
+    const value = UPPERCASE_TYPES.includes(type)
+      ? uppercaseInPlace(textarea)
+      : textarea.value;
     const next = elements.slice();
     next[index] = { ...el, type, text: value };
     setElements(next);
@@ -259,7 +276,11 @@ export function ScreenplayEditor({
 
   function setType(index: number, type: ScreenplayElementType) {
     const el = elements[index];
-    const text = UPPERCASE_TYPES.includes(type) ? el.text.toUpperCase() : el.text;
+    const textarea = refs.current.get(el.id);
+    let text = el.text;
+    if (UPPERCASE_TYPES.includes(type)) {
+      text = textarea ? uppercaseInPlace(textarea) : text.toUpperCase();
+    }
     const next = elements.slice();
     next[index] = { ...el, type, text };
     setElements(next);
@@ -560,7 +581,7 @@ export function ScreenplayEditor({
             else refs.current.delete(el.id);
           }}
           value={el.text}
-          onChange={(e) => updateElement(index, e.target.value)}
+          onChange={(e) => updateElement(index, e.target)}
           onKeyDown={(e) => handleKeyDown(index, e)}
           onInput={(e) => resize(e.currentTarget)}
           onFocus={() => setFocusedId(el.id)}
