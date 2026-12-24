@@ -26,7 +26,11 @@ import { ReadAloud } from "@/components/editor/read-aloud";
 import { SceneNavigator, type OutlineCardInfo } from "@/components/editor/scene-navigator";
 import { addCardsForScenes } from "@/app/actions/scene-sync";
 import { moveScene } from "@/lib/scene-sync";
-import { computeSceneNumbers } from "@/lib/draft-content";
+import { computeSceneNumbers, estimateScenePages } from "@/lib/draft-content";
+import { SceneCardPanel, SceneCardStrip } from "@/components/editor/scene-card-reference";
+import { SceneCardDeck } from "@/components/editor/scene-card-deck";
+import { sceneAt } from "@/lib/scene-at";
+import { usePersistedChoice } from "@/lib/use-persisted-choice";
 import { useToast } from "@/components/toast";
 import { createCharacter } from "@/app/actions/characters";
 import { normalizeCueName, titleCaseName } from "@/lib/cast";
@@ -37,6 +41,38 @@ const AUTO_SNAPSHOT_INTERVAL_MS = 10 * 60 * 1000;
 
 const TOOLBAR_ITEM =
   "inline-flex h-11 items-center rounded px-2 hover:text-neutral-900 sm:h-9 dark:hover:text-neutral-100";
+
+const ON_OFF = ["on", "off"] as const;
+
+const FOCUS_BUTTON =
+  "inline-flex h-11 items-center gap-1.5 rounded-md border px-3 text-xs font-medium sm:h-8";
+
+function FocusToggle({
+  label,
+  on,
+  onToggle,
+}: {
+  label: string;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      // Keep the caret in the script.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onToggle}
+      className={`${FOCUS_BUTTON} ${
+        on
+          ? "border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900"
+          : "border-neutral-300 text-neutral-600 dark:border-neutral-700 dark:text-neutral-400"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
 
 function formatTime(date: Date): string {
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -72,6 +108,11 @@ export function WriteEditor({
   const [recovery, setRecovery] = useState<{ content: DraftContent; at: number } | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   const [focusMode, setFocusMode] = useState(false);
+  const [activeElementId, setActiveElementId] = useState<string | null>(null);
+  const [typewriterChoice, setTypewriterChoice] = usePersistedChoice("quill:focus:typewriter", ON_OFF, "on");
+  const [cardChoice, setCardChoice] = usePersistedChoice("quill:focus:card", ON_OFF, "on");
+  const [deckChoice, setDeckChoice] = usePersistedChoice("quill:focus:deck", ON_OFF, "on");
+  const [peekCardId, setPeekCardId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [showScenes, setShowScenes] = useState(false);
   const [addedCast, setAddedCast] = useState<string[]>([]);
@@ -101,6 +142,7 @@ export function WriteEditor({
 
   function clearSceneParam() {
     setScrollToSceneId(null);
+    if (!searchParams.has("scene")) return;
     const params = new URLSearchParams(searchParams.toString());
     params.delete("scene");
     const qs = params.toString();
@@ -345,6 +387,85 @@ export function WriteEditor({
       }
       setVersions((prev) => [result.version, ...prev]);
     });
+  }
+
+  function exitFocus() {
+    setPeekCardId(null);
+    setFocusMode(false);
+  }
+
+  // Escape steps back: first out of a card being looked at, then out of focus.
+  useEffect(() => {
+    if (!focusMode) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (peekCardId) setPeekCardId(null);
+      else setFocusMode(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focusMode, peekCardId]);
+
+  const typewriter = focusMode && typewriterChoice === "on" && content.type === "screenplay";
+
+  async function addCard(sceneId: string) {
+    try {
+      await performSave();
+      await addCardsForScenes(projectId, [sceneId]);
+      toast.success("Card added to the Plan board");
+    } catch {
+      toast.error("Couldn't add the card — try again");
+    }
+  }
+
+  // Focus mode's cards: the one for the scene being written (or one picked
+  // from the strip) beside the page, and the strip of them all.
+  let sceneCard: React.ComponentProps<typeof SceneCardPanel> | null = null;
+  let deck: React.ComponentProps<typeof SceneCardDeck> | null = null;
+  if (focusMode && content.type === "screenplay") {
+    const { elements } = content;
+    const { heading, next } = sceneAt(elements, activeElementId);
+    const numbers = computeSceneNumbers(elements, sceneNumbersLocked);
+    const cardFor = (sceneId: string | undefined) =>
+      outlineCards.find((c) => sceneId && c.linkedSceneId === sceneId) ?? null;
+    const current = cardFor(heading?.id);
+    const peeked = outlineCards.find((c) => c.id === peekCardId) ?? null;
+
+    if (deckChoice === "on") {
+      deck = {
+        cards: outlineCards,
+        sceneNumbers: numbers,
+        currentId: current?.id ?? null,
+        peekId: peeked?.id ?? null,
+        onPick: (cardId) => setPeekCardId(cardId === current?.id ? null : cardId),
+      };
+    }
+
+    if (peeked || cardChoice === "on") {
+      const shown = peeked
+        ? (elements.find((el) => el.id === peeked.linkedSceneId) ?? null)
+        : heading;
+      sceneCard = {
+        heading: shown?.text.trim() || null,
+        sceneNumber: shown ? numbers.get(shown.id) : undefined,
+        card: peeked ?? current,
+        stats: shown ? estimateScenePages(elements).get(shown.id) : undefined,
+        nextTitle: peeked ? null : (cardFor(next?.id)?.title ?? (next?.text.trim() || null)),
+        onAddCard: () => (heading ? addCard(heading.id) : Promise.resolve()),
+        peek: peeked
+          ? {
+              onClose: () => setPeekCardId(null),
+              onGo:
+                shown && !shown.omitted
+                  ? () => {
+                      setPeekCardId(null);
+                      setScrollToSceneId(shown.id);
+                    }
+                  : null,
+            }
+          : undefined,
+      };
+    }
   }
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -666,73 +787,126 @@ export function WriteEditor({
         )}
 
         {focusMode && (
-          <button
-            onClick={() => setFocusMode(false)}
-            className="fixed right-4 top-4 z-10 rounded-full bg-neutral-900 px-3 py-1 text-xs text-white dark:bg-white dark:text-neutral-900"
+          <div
+            className={`flex flex-wrap items-center justify-end gap-2 px-4 py-2 sm:px-6 ${
+              content.type === "screenplay" ? "bg-neutral-100 dark:bg-black" : ""
+            }`}
           >
-            Exit focus
-          </button>
+            <span className="mr-auto hidden text-xs text-neutral-500 sm:inline">
+              {wordCount} words{saveState === "saved" ? " · Saved" : ""}
+            </span>
+            {content.type === "screenplay" && (
+              <>
+                <FocusToggle
+                  label="Typewriter"
+                  on={typewriterChoice === "on"}
+                  onToggle={() => setTypewriterChoice(typewriterChoice === "on" ? "off" : "on")}
+                />
+                <FocusToggle
+                  label="Card"
+                  on={cardChoice === "on"}
+                  onToggle={() => setCardChoice(cardChoice === "on" ? "off" : "on")}
+                />
+                <FocusToggle
+                  label="All cards"
+                  on={deckChoice === "on"}
+                  onToggle={() => {
+                    setPeekCardId(null);
+                    setDeckChoice(deckChoice === "on" ? "off" : "on");
+                  }}
+                />
+              </>
+            )}
+            <button
+              type="button"
+              onClick={exitFocus}
+              className={`${FOCUS_BUTTON} border-neutral-300 dark:border-neutral-700`}
+            >
+              Exit focus
+            </button>
+          </div>
         )}
 
+        {sceneCard && <SceneCardStrip {...sceneCard} />}
+        {deck && <SceneCardDeck {...deck} />}
+
         <div
+          data-editor-scroll
+          // Going back to the script puts away a card picked from the strip.
+          onPointerDown={() => setPeekCardId(null)}
           className={`min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 ${
             content.type === "screenplay" ? "bg-neutral-100 dark:bg-black" : "sm:py-8"
           }`}
         >
-          {content.type === "prose" ? (
-            <ProseEditor
-              content={content}
-              onChange={(next) => setContent(next)}
-            />
-          ) : (
-            <ScreenplayEditor
-              content={content}
-              onChange={(next) => setContent(next)}
-              characterNames={[...characterNames, ...addedCast]}
-              onAddCharacter={(name) => {
-                const cue = normalizeCueName(name);
-                setAddedCast((prev) => [...prev, cue]);
-                startTransition(async () => {
-                  try {
-                    await createCharacter(projectId, titleCaseName(cue));
-                    toast.success(`${titleCaseName(cue)} added to your cast`);
-                  } catch {
-                    setAddedCast((prev) => prev.filter((n) => n !== cue));
-                    toast.error("Couldn't add to your cast — try again");
-                  }
-                });
-              }}
-              locationSuggestions={locationSuggestions}
-              sceneNumbersLocked={sceneNumbersLocked}
-              revisionBaseline={revisionBaseline}
-              hideAction={hideAction}
-              scrollToElementId={scrollToSceneId}
-              onScrolledToElement={clearSceneParam}
-              comments={comments}
-              onCreateComment={(elementId, text) => {
-                startTransition(async () => {
-                  const comment = await createComment(projectId, elementId, text);
-                  if (comment) setComments((prev) => [...prev, comment]);
-                });
-              }}
-              onUpdateComment={(id, data) => {
-                setComments((prev) =>
-                  prev.map((c) => (c.id === id ? { ...c, ...data } : c))
-                );
-                startTransition(async () => {
-                  await updateComment(id, data);
-                });
-              }}
-              onDeleteComment={(id) => {
-                setComments((prev) => prev.filter((c) => c.id !== id));
-                startTransition(async () => {
-                  await deleteComment(id);
-                });
-              }}
-            />
-          )}
+          {/* Room above and below, so the first and last lines can sit mid-screen.
+              It goes inside the scroller so it can't stop that fitting the screen. */}
+          <div style={typewriter ? { paddingTop: "55dvh", paddingBottom: "40dvh" } : undefined}>
+            {content.type === "prose" ? (
+              <ProseEditor
+                content={content}
+                onChange={(next) => setContent(next)}
+              />
+            ) : (
+              <ScreenplayEditor
+                content={content}
+                onChange={(next) => {
+                  setPeekCardId(null);
+                  setContent(next);
+                }}
+                characterNames={[...characterNames, ...addedCast]}
+                onAddCharacter={(name) => {
+                  const cue = normalizeCueName(name);
+                  setAddedCast((prev) => [...prev, cue]);
+                  startTransition(async () => {
+                    try {
+                      await createCharacter(projectId, titleCaseName(cue));
+                      toast.success(`${titleCaseName(cue)} added to your cast`);
+                    } catch {
+                      setAddedCast((prev) => prev.filter((n) => n !== cue));
+                      toast.error("Couldn't add to your cast — try again");
+                    }
+                  });
+                }}
+                locationSuggestions={locationSuggestions}
+                sceneNumbersLocked={sceneNumbersLocked}
+                revisionBaseline={revisionBaseline}
+                hideAction={hideAction}
+                typewriter={typewriter}
+                distractionFree={focusMode}
+                onActiveElementChange={(id) => {
+                  setPeekCardId(null);
+                  setActiveElementId(id);
+                }}
+                scrollToElementId={scrollToSceneId}
+                onScrolledToElement={clearSceneParam}
+                comments={comments}
+                onCreateComment={(elementId, text) => {
+                  startTransition(async () => {
+                    const comment = await createComment(projectId, elementId, text);
+                    if (comment) setComments((prev) => [...prev, comment]);
+                  });
+                }}
+                onUpdateComment={(id, data) => {
+                  setComments((prev) =>
+                    prev.map((c) => (c.id === id ? { ...c, ...data } : c))
+                  );
+                  startTransition(async () => {
+                    await updateComment(id, data);
+                  });
+                }}
+                onDeleteComment={(id) => {
+                  setComments((prev) => prev.filter((c) => c.id !== id));
+                  startTransition(async () => {
+                    await deleteComment(id);
+                  });
+                }}
+              />
+            )}
+          </div>
         </div>
       </div>
+
+      {sceneCard && <SceneCardPanel {...sceneCard} />}
 
       {showScenes && !focusMode && content.type === "screenplay" && (
         <SceneNavigator
@@ -750,15 +924,7 @@ export function WriteEditor({
               elements: moveScene(content.elements, id, delta),
             })
           }
-          onAddCard={async (id) => {
-            try {
-              await performSave();
-              await addCardsForScenes(projectId, [id]);
-              toast.success("Card added to the Plan board");
-            } catch {
-              toast.error("Couldn't add the card — try again");
-            }
-          }}
+          onAddCard={addCard}
           onClose={() => setShowScenes(false)}
         />
       )}

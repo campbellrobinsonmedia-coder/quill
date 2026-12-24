@@ -16,6 +16,7 @@ import {
 } from "@/lib/draft-content";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { normalizeCueName } from "@/lib/cast";
+import { useTypewriterScroll } from "@/lib/use-typewriter-scroll";
 
 export type CommentData = {
   id: string;
@@ -138,6 +139,9 @@ export function ScreenplayEditor({
   onUpdateComment,
   onDeleteComment,
   onAddCharacter,
+  typewriter = false,
+  distractionFree = false,
+  onActiveElementChange,
 }: {
   content: ScreenplayContent;
   onChange: (content: ScreenplayContent) => void;
@@ -154,6 +158,12 @@ export function ScreenplayEditor({
   onDeleteComment?: (id: string) => void;
   /** Offered when a character cue isn't in the saved cast yet. */
   onAddCharacter?: (name: string) => void;
+  /** Hold the current line at a steady height as the script moves past it. */
+  typewriter?: boolean;
+  /** Put away zoom, comment and scene controls (focus mode). */
+  distractionFree?: boolean;
+  /** The line last worked on; it stays set after the field loses focus. */
+  onActiveElementChange?: (id: string) => void;
 }) {
   const elements = content.elements;
   const refs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
@@ -169,6 +179,27 @@ export function ScreenplayEditor({
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [openCommentFor, setOpenCommentFor] = useState<string | null>(null);
   const [newCommentText, setNewCommentText] = useState("");
+  const [activeId, setActiveId] = useState<string | null>(null);
+
+  useTypewriterScroll(containerRef, typewriter, elements);
+
+  // Turning the typewriter on puts the caret back where writing left off, or
+  // at the end of the script.
+  const wasTypewriter = useRef(false);
+  useEffect(() => {
+    if (typewriter === wasTypewriter.current) return;
+    wasTypewriter.current = typewriter;
+    const fallback = [...elements].reverse().find((el) => refs.current.has(el.id));
+    const known = activeId ? refs.current.get(activeId) : undefined;
+    const field = known ?? (fallback ? refs.current.get(fallback.id) : undefined);
+    if (!field) return;
+    if (!typewriter) {
+      field.scrollIntoView({ block: "center" });
+      return;
+    }
+    field.focus({ preventScroll: true });
+    if (!known) field.setSelectionRange(field.value.length, field.value.length);
+  }, [typewriter, activeId, elements]);
 
   useEffect(() => {
     if (pendingFocus.current) {
@@ -205,8 +236,10 @@ export function ScreenplayEditor({
     if (!scrollToElementId) return;
     const el = refs.current.get(scrollToElementId);
     if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-      el.focus();
+      // The typewriter does its own centring once the field has focus.
+      if (!typewriter) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus({ preventScroll: typewriter });
+      el.setSelectionRange(el.value.length, el.value.length);
     }
     onScrolledToElement?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -472,6 +505,8 @@ export function ScreenplayEditor({
   }
 
   function renderCommentButton(el: ScreenplayElement) {
+    // In focus mode notes stay out of sight unless one is asked for.
+    if (distractionFree && openCommentFor !== el.id) return null;
     const elComments = commentsByElement.get(el.id) ?? [];
     const isOpen = openCommentFor === el.id;
     if (compact && elComments.length === 0 && !isOpen) return null;
@@ -584,7 +619,11 @@ export function ScreenplayEditor({
           onChange={(e) => updateElement(index, e.target)}
           onKeyDown={(e) => handleKeyDown(index, e)}
           onInput={(e) => resize(e.currentTarget)}
-          onFocus={() => setFocusedId(el.id)}
+          onFocus={() => {
+            setFocusedId(el.id);
+            setActiveId(el.id);
+            onActiveElementChange?.(el.id);
+          }}
           onBlur={() => setFocusedId((cur) => (cur === el.id ? null : cur))}
           rows={1}
           placeholder={ELEMENT_LABELS[el.type]}
@@ -596,7 +635,7 @@ export function ScreenplayEditor({
         />
         {renderSuggestions(el, index)}
         {renderCommentButton(el)}
-        {!compact && el.type === "scene_heading" && (
+        {!compact && !distractionFree && el.type === "scene_heading" && (
           <button
             type="button"
             onClick={() => toggleOmitted(index)}
@@ -606,7 +645,7 @@ export function ScreenplayEditor({
             Omit
           </button>
         )}
-        {!compact && el.type === "character" && !el.dualGroup && (
+        {!compact && !distractionFree && el.type === "character" && !el.dualGroup && (
           <button
             type="button"
             onClick={() => pairDualDialogue(index)}
@@ -700,7 +739,7 @@ export function ScreenplayEditor({
 
   return (
     <div className="w-full">
-      {!compact && (
+      {!compact && !distractionFree && (
         <div className="sticky top-0 z-10 mb-2 flex items-center justify-end gap-1 bg-neutral-100/90 py-1 backdrop-blur dark:bg-black/90">
           <button
             type="button"
