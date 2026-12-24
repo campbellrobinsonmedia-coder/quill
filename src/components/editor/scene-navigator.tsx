@@ -12,8 +12,13 @@ export type OutlineCardInfo = {
   turn: string | null;
   status: string;
   characters: string[];
+  storyThread: string | null;
   linkedSceneId: string | null;
   beatTitle: string | null;
+  parked: boolean;
+  gap: boolean;
+  /** Its beat is archived, which takes the card off the Plan board. */
+  archived: boolean;
 };
 
 export function SceneNavigator({

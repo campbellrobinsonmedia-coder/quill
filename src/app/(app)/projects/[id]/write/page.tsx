@@ -69,8 +69,11 @@ export default async function WritePage({
         summary: true,
         turn: true,
         status: true,
+        storyThread: true,
         linkedSceneId: true,
-        beat: { select: { title: true } },
+        parked: true,
+        gap: true,
+        beat: { select: { title: true, archived: true } },
         characters: { select: { name: true } },
       },
     }),
@@ -96,9 +99,13 @@ export default async function WritePage({
         summary: c.summary,
         turn: c.turn,
         status: c.status,
+        storyThread: c.storyThread,
         characters: c.characters.map((ch) => ch.name),
         linkedSceneId: c.linkedSceneId,
         beatTitle: c.beat?.title ?? null,
+        parked: c.parked,
+        gap: c.gap,
+        archived: c.beat?.archived ?? false,
       }))}
     />
   );
